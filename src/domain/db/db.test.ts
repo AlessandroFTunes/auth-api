@@ -1,7 +1,9 @@
 import { describe, test, expect, beforeAll, afterAll } from "bun:test";
 import { eq } from "drizzle-orm";
 import { temBanco, prepararBanco, novoProjeto, novoEmail, limparTestes } from "../../test/helpers";
-import { Database, createTransaction, getDb } from "./db";
+import { Database, createTransaction, getDb, type ConnectionFactory } from "./db";
+import { PgPoolFactory } from "./pg";
+import { BunSqlFactory } from "./bun-sql";
 import { users } from "../user/user.sql";
 
 test("sem DATABASEURL, getDb falha com mensagem clara", async () => {
@@ -24,28 +26,50 @@ describe.skipIf(!temBanco)("com banco", () => {
     expect(getDb()).toBe(Database.getInstance().db);
   });
 
-  test("a conexão responde", async () => {
-    const r = await Database.getInstance().pool.query("select 1 as ok");
-    expect(r.rows[0].ok).toBe(1);
+  test("useFactory recusa trocar o pool com o singleton já criado", () => {
+    Database.getInstance();
+    expect(() => Database.useFactory(new BunSqlFactory())).toThrow("já foi criado");
   });
 
-  test("createTransaction confirma quando a função termina bem", async () => {
-    const project = novoProjeto();
-    const email = novoEmail();
-    await createTransaction((tx) => tx.insert(users).values({ email, passwordHash: "x", project }));
-    const achados = await getDb().select().from(users).where(eq(users.project, project));
-    expect(achados).toHaveLength(1);
-  });
+  // o singleton precisa se comportar igual com qualquer factory
+  const factories: [string, () => ConnectionFactory][] = [
+    ["node-postgres", () => new PgPoolFactory()],
+    ["Bun.SQL", () => new BunSqlFactory()],
+  ];
 
-  test("createTransaction desfaz tudo quando a função lança", async () => {
-    const project = novoProjeto();
-    await expect(
-      createTransaction(async (tx) => {
-        await tx.insert(users).values({ email: novoEmail(), passwordHash: "x", project });
-        throw new Error("falhou no meio");
-      }),
-    ).rejects.toThrow("falhou no meio");
-    const achados = await getDb().select().from(users).where(eq(users.project, project));
-    expect(achados).toHaveLength(0);
+  describe.each(factories)("%s", (_, criar) => {
+    beforeAll(async () => {
+      await Database.getInstance().close();
+      Database.useFactory(criar());
+    });
+    afterAll(async () => {
+      await Database.getInstance().close();
+      Database.useFactory(new PgPoolFactory());
+    });
+
+    test("a conexão responde", async () => {
+      const r = await getDb().select({ email: users.email }).from(users).limit(1);
+      expect(Array.isArray(r)).toBe(true);
+    });
+
+    test("createTransaction confirma quando a função termina bem", async () => {
+      const project = novoProjeto();
+      const email = novoEmail();
+      await createTransaction((tx) => tx.insert(users).values({ email, passwordHash: "x", project }));
+      const achados = await getDb().select().from(users).where(eq(users.project, project));
+      expect(achados).toHaveLength(1);
+    });
+
+    test("createTransaction desfaz tudo quando a função lança", async () => {
+      const project = novoProjeto();
+      await expect(
+        createTransaction(async (tx) => {
+          await tx.insert(users).values({ email: novoEmail(), passwordHash: "x", project });
+          throw new Error("falhou no meio");
+        }),
+      ).rejects.toThrow("falhou no meio");
+      const achados = await getDb().select().from(users).where(eq(users.project, project));
+      expect(achados).toHaveLength(0);
+    });
   });
 });

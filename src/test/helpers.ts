@@ -1,6 +1,5 @@
-import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { eq, like } from "drizzle-orm";
-import { getDb } from "../domain/db/db";
+import { Database, getDb } from "../domain/db/db";
 import { users } from "../domain/user/user.sql";
 import { User } from "../domain/user/user";
 import { refreshTokens } from "../domain/user/token.sql";
@@ -22,9 +21,7 @@ export async function prepararBanco(): Promise<void> {
   }
 
   process.env.DATABASEURL = url;
-  await migrate(getDb(), {
-    migrationsFolder: `${import.meta.dir}/../domain/db/drizzle`,
-  });
+  await Database.getInstance().migrate(`${import.meta.dir}/../domain/db/drizzle`);
 }
 
 export const novoProjeto = () => `teste-${crypto.randomUUID()}`;
