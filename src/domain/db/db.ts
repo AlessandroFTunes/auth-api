@@ -1,13 +1,14 @@
 import type { PgAsyncTransaction, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import { ConnectionFactory, type Connection, type Db } from "./connection";
-import { PgPoolFactory } from "./pg";
+import { NodePgStrategy } from "./strategy/node-pg";
 
 export { ConnectionFactory, type Db };
 
 export class Database {
   private static instance: Database | null = null;
-  // quem monta o pool; o padrão é o node-postgres
-  private static factory: ConnectionFactory = new PgPoolFactory();
+  // singleton -> factory (formato do pool) -> strategy (lib/runtime).
+  // Padrão: pool de servidor com a lib pg.
+  private static factory: ConnectionFactory = ConnectionFactory.server(new NodePgStrategy());
   private static url: string | undefined;
 
   private readonly connection: Connection;

@@ -1,10 +1,28 @@
 import { describe, test, expect, beforeAll, afterAll } from "bun:test";
 import { eq } from "drizzle-orm";
 import { temBanco, prepararBanco, novoProjeto, novoEmail, limparTestes } from "../../test/helpers";
-import { Database, createTransaction, getDb, type ConnectionFactory } from "./db";
-import { PgPoolFactory } from "./pg";
-import { BunSqlFactory } from "./bun-sql";
+import { Database, ConnectionFactory, createTransaction, getDb } from "./db";
+import type { DriverStrategy } from "./connection";
+import { NodePgStrategy } from "./strategy/node-pg";
+import { BunSqlStrategy } from "./strategy/bun-sql";
+import { WorkerStrategy } from "./strategy/worker";
 import { users } from "../user/user.sql";
+
+test("o factory define o pool e a strategy recebe ele", () => {
+  const recebidos: unknown[] = [];
+  const espia: DriverStrategy = {
+    connect: (url, pool) => {
+      recebidos.push({ url, pool });
+      return {} as ReturnType<DriverStrategy["connect"]>;
+    },
+  };
+  ConnectionFactory.hyperdrive(espia).createConnection("postgres://x");
+  ConnectionFactory.server(espia, { max: 20 }).createConnection("postgres://y");
+  expect(recebidos).toEqual([
+    { url: "postgres://x", pool: { max: 5, connectTimeoutMs: 5_000 } },
+    { url: "postgres://y", pool: { max: 20 } },
+  ]);
+});
 
 test("sem DATABASEURL, getDb falha com mensagem clara", async () => {
   const dir = `${import.meta.dir}/../../..`;
@@ -28,13 +46,15 @@ describe.skipIf(!temBanco)("com banco", () => {
 
   test("useFactory recusa trocar o pool com o singleton já criado", () => {
     Database.getInstance();
-    expect(() => Database.useFactory(new BunSqlFactory())).toThrow("já foi criado");
+    expect(() => Database.useFactory(ConnectionFactory.server(new BunSqlStrategy()))).toThrow("já foi criado");
   });
 
-  // o singleton precisa se comportar igual com qualquer factory
+  // o singleton precisa se comportar igual com qualquer factory + strategy
   const factories: [string, () => ConnectionFactory][] = [
-    ["node-postgres", () => new PgPoolFactory()],
-    ["Bun.SQL", () => new BunSqlFactory()],
+    ["servidor + pg", () => ConnectionFactory.server(new NodePgStrategy(), { max: 4, idleTimeoutMs: 1_000 })],
+    ["servidor + Bun.SQL", () => ConnectionFactory.server(new BunSqlStrategy(), { max: 4, idleTimeoutMs: 1_000 })],
+    // a strategy do Workers é só pg com maxUses: 1, então dá para testar fora do Workers
+    ["hyperdrive + worker", () => ConnectionFactory.hyperdrive(new WorkerStrategy())],
   ];
 
   describe.each(factories)("%s", (_, criar) => {
@@ -44,7 +64,7 @@ describe.skipIf(!temBanco)("com banco", () => {
     });
     afterAll(async () => {
       await Database.getInstance().close();
-      Database.useFactory(new PgPoolFactory());
+      Database.useFactory(ConnectionFactory.server(new NodePgStrategy()));
     });
 
     test("a conexão responde", async () => {
